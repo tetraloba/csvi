@@ -212,7 +212,7 @@ Key-binding
 
 When Excel mode is enabled, printable characters immediately overwrite and start editing the current cell without entering an explicit insert mode:
 
-* Move Cursor: `←`/`↓`/`↑`/`→`, `Tab`, `Shift`+`Tab`, `Enter`, `Home`/`End`, `PgUp`/`PgDn`, `Meta`+`<`/`>`
+* Move Cursor: `←`/`↓`/`↑`/`→`, `Ctrl`+`←`/`↓`/`↑`/`→` (jump to next empty/non-empty cell), `Tab`, `Shift`+`Tab`, `Enter` (inserts a new row at the bottom / `Tab` inserts a new cell at the rightmost column), `Home`/`End`, `PgUp`/`PgDn`, `Meta`+`<`/`>`
 * Direct Cell Input: type any character to replace the cell; press `Enter`, `Tab`, `Shift`+`Tab`, or arrow keys to commit and move to the adjacent cell (`F2` toggles in-cell cursor editing; `Ctrl`+`G` or `Esc` `Esc` cancels)
 * Edit Existing Cell: `F2` or `Meta`+`r` (`Meta`+`R` for external editor)
 * Clear / Undo: `Delete`, `Backspace` (clear cell), `Ctrl`+`Z` or `Meta`+`u` (undo cell)

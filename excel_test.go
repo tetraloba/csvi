@@ -175,3 +175,53 @@ func TestExcelModeToggleWithMetaE(t *testing.T) {
 	exp := "X,Y\nZ,d\n"
 	testCase(t, src, op, exp)
 }
+
+func TestExcelTabAppendColumnAndPrune(t *testing.T) {
+	src := "日付\t費目\t金額\n2026-11-28\t食費\t300\n"
+	op := strings.Join([]string{
+		keys.End,
+		keys.CtrlI,
+		"メモ", keys.Enter,
+		keys.CtrlI, keys.CtrlI, keys.CtrlI,
+		"コンビニ", keys.Enter,
+	}, "|")
+	exp := "日付\t費目\t金額\tメモ\n2026-11-28\t食費\t300\tコンビニ\n"
+	testExcelCase(t, src, op, exp, "-t")
+
+	// Trailing auto-blank cell created by Tab must be pruned if left empty.
+	src2 := "a\tb\nc\td"
+	opPrune := strings.Join([]string{
+		keys.CtrlI,
+		keys.CtrlI, // creates auto-blank col 2 on row 0
+		keys.ShiftTab,
+		keys.Down,
+		keys.CtrlI, // creates auto-blank col 2 on row 1, then saved directly
+	}, "|")
+	testExcelCase(t, src2, opPrune, src2, "-t")
+
+	// With -fixcol, Tab on rightmost column must not append a new column.
+	opFixCol := strings.Join([]string{
+		keys.CtrlI,
+		keys.CtrlI,
+		"B", keys.Enter,
+	}, "|")
+	expFixCol := "a\tB\nc\td"
+	testExcelCase(t, src2, opFixCol, expFixCol, "-t", "-fixcol")
+}
+
+func TestExcelCtrlArrowMovement(t *testing.T) {
+	src := "a\t\tb\tc\n\t\t\t\nd\te\t\tf\n"
+	op := strings.Join([]string{
+		keys.CtrlRight, "X1", keys.CtrlI, // a -> (1,0) empty, write X1, Tab -> (2,0) "b"
+		keys.CtrlRight,                   // (2,0) "b" -> (3,0) "c" (edge)
+		keys.CtrlDown, "X2", keys.Down,   // (3,0) "c" -> (3,1) empty, write X2, Down -> (3,2) "f"
+		keys.CtrlLeft, "X3", keys.Left,   // (3,2) "f" -> (2,2) empty, write X3, Left -> (1,2) "e"
+		keys.CtrlUp, "X4", keys.Up,       // (1,2) "e" -> (1,1) empty, write X4, Up -> (1,0) "X1"
+		keys.CtrlLeft,                    // (1,0) "X1" -> (0,0) "a"
+		keys.CtrlDown,                    // (0,0) "a" -> (0,1) empty
+		keys.CtrlDown,                    // (0,1) empty -> (0,2) "d"
+		"D2", keys.Enter,
+	}, "|")
+	exp := "a\tX1\tb\tc\n\tX4\t\tX2\nD2\te\tX3\tf\n"
+	testExcelCase(t, src, op, exp, "-t")
+}

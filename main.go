@@ -256,11 +256,13 @@ type Application struct {
 	fetchFunc     func() (*uncsv.Row, error)
 	tryFetchFunc  func() (*uncsv.Row, error)
 	ctrlC         *ScopedInterrupt
-	excelMode     bool
-	tabOriginCol  int
-	autoBlankRow  *uncsv.Row
-	prevLastTerm  string
-	lastSearch    func(context.Context, *RowPtr, int, string) (*RowPtr, int, error)
+	excelMode        bool
+	tabOriginCol     int
+	autoBlankRow     *uncsv.Row
+	prevLastTerm     string
+	autoBlankCellRow *uncsv.Row
+	autoBlankCellCol int
+	lastSearch       func(context.Context, *RowPtr, int, string) (*RowPtr, int, error)
 	lastSearchRev func(context.Context, *RowPtr, int, string) (*RowPtr, int, error)
 	lastWord      string
 	killbuffer    pasteFunc
@@ -278,9 +280,10 @@ func (cfg *Config) newApplication(out io.Writer) *Application {
 		csvLines:      list.New(),
 		out:           out,
 		ctrlC:         NewScopedInterrupt(),
-		excelMode:     cfg.Excel,
-		tabOriginCol:  -1,
-		lastSearch:    searchForward,
+		excelMode:        cfg.Excel,
+		tabOriginCol:     -1,
+		autoBlankCellCol: -1,
+		lastSearch:       searchForward,
 		lastSearchRev: searchBackward,
 	}
 }
@@ -589,6 +592,7 @@ func (app *Application) readlineAndValidate(prompt, text string, row *RowPtr, co
 }
 
 func (app *Application) cmdQuit() (*Result, error) {
+	app.pruneAutoBlankCell()
 	app.pruneAutoBlankRow()
 	if !app.ReadOnly && app.IsDirty() {
 		ch, err := app.MessageAndGetKey(`Quit: Save changes ? ["y": save, "n": quit without saving, other: cancel]`)
@@ -809,6 +813,7 @@ func (cfg *Config) edit(fetch func() (*uncsv.Row, error), out io.Writer) (*Resul
 			app.excelMode = !app.excelMode
 			app.tabOriginCol = -1
 			if !app.excelMode {
+				app.pruneAutoBlankCell()
 				app.pruneAutoBlankRow()
 				message = "Vi mode"
 			} else {
@@ -921,6 +926,7 @@ func (app *Application) pageUp() {
 }
 
 func (app *Application) cmdSwitchEncoding() string {
+	app.pruneAutoBlankCell()
 	app.pruneAutoBlankRow()
 	newEncoding, err := app.Pilot.ReadLine(app.out, "This will discard all unsaved changes. Switch encoding to:", "", ianaNames)
 	if err != nil {
@@ -996,6 +1002,9 @@ func (app *Application) cmdPaste(pt pasteType) string {
 	}
 	if app.cursorRow.Row == app.autoBlankRow {
 		app.commitAutoBlankRow()
+	}
+	if app.cursorRow.Row == app.autoBlankCellRow && app.cursorCol == app.autoBlankCellCol {
+		app.commitAutoBlankCell()
 	}
 	app.repaint()
 	app.clearCache()
@@ -1077,6 +1086,7 @@ func (app *Application) cmdInsertCell(after bool, cfg *Config) string {
 				app.cursorCol++
 			}
 			app.commitAutoBlankRow()
+			app.commitAutoBlankCell()
 			app.setHardDirty()
 		}
 		return ""
@@ -1089,6 +1099,7 @@ func (app *Application) cmdInsertCell(after bool, cfg *Config) string {
 			if !isRowEmpty(app.autoBlankRow) {
 				app.commitAutoBlankRow()
 			}
+			app.commitAutoBlankCell()
 		}
 	} else {
 		app.cursorCol++
@@ -1102,6 +1113,7 @@ func (app *Application) cmdInsertCell(after bool, cfg *Config) string {
 		} else {
 			app.cursorRow.Replace(app.cursorCol, text, app.Mode)
 			app.commitAutoBlankRow()
+			app.commitAutoBlankCell()
 		}
 	}
 	app.setHardDirty()

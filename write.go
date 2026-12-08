@@ -89,6 +89,7 @@ func (app *Application) cmdWrite(fname string) (string, error) {
 }
 
 func (app *Application) cmdSave() (string, error) {
+	app.pruneAutoBlankCell()
 	app.pruneAutoBlankRow()
 	var wg sync.WaitGroup
 	var drainErr error

@@ -66,6 +66,47 @@ func (app *Application) commitAutoBlankRow() {
 	}
 }
 
+func (app *Application) commitAutoBlankCell() {
+	if app.autoBlankCellRow != nil {
+		app.autoBlankCellRow = nil
+		app.autoBlankCellCol = -1
+		app.setHardDirty()
+	}
+}
+
+func (app *Application) pruneAutoBlankCell() {
+	if app.autoBlankCellRow == nil {
+		return
+	}
+	row := app.autoBlankCellRow
+	col := app.autoBlankCellCol
+	app.autoBlankCellRow = nil
+	app.autoBlankCellCol = -1
+	if col < 0 || col >= len(row.Cell) {
+		return
+	}
+	if row.Cell[col].Text() != "" {
+		app.setHardDirty()
+		return
+	}
+	if len(row.Cell) > 1 && col == len(row.Cell)-1 {
+		row.Delete(col)
+		if app.cursorRow.Row == row && app.cursorCol >= len(row.Cell) {
+			app.cursorCol = len(row.Cell) - 1
+		}
+		app.clearCache()
+	}
+}
+
+func (app *Application) appendAutoBlankCell() {
+	app.pruneAutoBlankCell()
+	app.cursorRow.Insert(len(app.cursorRow.Cell), "", app.Mode)
+	app.autoBlankCellRow = app.cursorRow.Row
+	app.autoBlankCellCol = len(app.cursorRow.Cell) - 1
+	app.cursorCol = app.autoBlankCellCol
+	app.clearCache()
+}
+
 func (app *Application) pruneAutoBlankRow() {
 	if app.autoBlankRow == nil {
 		return
@@ -114,14 +155,32 @@ func (app *Application) appendAutoBlankRow() {
 	app.clearCache()
 }
 
+func (app *Application) pruneAutoPending() {
+	app.pruneAutoBlankCell()
+	app.pruneAutoBlankRow()
+}
+
+func (app *Application) moveLeftExcel() {
+	if app.cursorRow.Row == app.autoBlankCellRow && app.cursorCol == app.autoBlankCellCol {
+		app.pruneAutoBlankCell()
+		return
+	}
+	app.pruneAutoBlankCell()
+	if app.cursorCol > 0 {
+		app.cursorCol--
+	}
+}
+
 func (app *Application) moveUpExcel() {
 	if prev := app.cursorRow.Prev(); prev != nil {
+		app.pruneAutoBlankCell()
 		app.cursorRow = prev
 		app.pruneAutoBlankRow()
 	}
 }
 
 func (app *Application) moveDownExcel(cfg *Config, allowAppend bool) {
+	app.pruneAutoBlankCell()
 	if next := app.cursorRow.Next(); next != nil {
 		app.cursorRow = next
 	} else if allowAppend &&
@@ -136,13 +195,14 @@ func (app *Application) moveDownExcel(cfg *Config, allowAppend bool) {
 	}
 }
 
-func (app *Application) moveRightExcel(cfg *Config) {
+func (app *Application) moveRightExcel(cfg *Config, allowAppend bool) {
 	nextCol := app.cursorCol + 1
 	if nextCol < len(app.cursorRow.Cell) {
 		app.cursorCol = nextCol
 		return
 	}
 	if nextCol < app.headerColCount() {
+		app.pruneAutoBlankCell()
 		for len(app.cursorRow.Cell) <= nextCol {
 			app.cursorRow.Insert(len(app.cursorRow.Cell), "", app.Mode)
 		}
@@ -151,16 +211,67 @@ func (app *Application) moveRightExcel(cfg *Config) {
 		app.clearCache()
 		return
 	}
-	if app.Len() == 1 &&
+	if allowAppend &&
 		!cfg.FixColumn &&
 		!cfg.ReadOnly &&
 		!(cfg.ProtectHeader && app.cursorRow.lnum < cfg.HeaderLines) &&
-		(app.IsDirty() || (len(app.cursorRow.Cell) == 1 && app.cursorRow.Cell[0].Text() == "")) {
-		app.cursorRow.Insert(len(app.cursorRow.Cell), "", app.Mode)
-		app.cursorCol = nextCol
-		app.setHardDirty()
-		app.clearCache()
+		(app.cursorRow.Cell[app.cursorCol].Text() != "" || (app.Len() == 1 && len(app.cursorRow.Cell) == 1)) {
+		app.appendAutoBlankCell()
 	}
+}
+
+func (app *Application) ctrlMoveVertical(down bool) {
+	app.pruneAutoBlankCell()
+	startEmpty := cellTextAt(app.cursorRow.Row, app.cursorCol) == ""
+	cur := app.cursorRow
+	for {
+		var next *RowPtr
+		if down {
+			next = app.nextOrFetch(cur)
+		} else {
+			next = cur.Prev()
+		}
+		if next == nil {
+			break
+		}
+		cur = next
+		if (cellTextAt(cur.Row, app.cursorCol) == "") != startEmpty {
+			break
+		}
+	}
+	if cur != app.cursorRow {
+		app.cursorRow = cur
+		app.pruneAutoBlankRow()
+	}
+}
+
+func (app *Application) ctrlMoveHorizontal(right bool) {
+	app.pruneAutoBlankCell()
+	cells := app.cursorRow.Cell
+	if len(cells) <= 0 {
+		return
+	}
+	startEmpty := cells[app.cursorCol].Text() == ""
+	col := app.cursorCol
+	for {
+		var next int
+		if right {
+			next = col + 1
+			if next >= len(cells) {
+				break
+			}
+		} else {
+			next = col - 1
+			if next < 0 {
+				break
+			}
+		}
+		col = next
+		if (cells[col].Text() == "") != startEmpty {
+			break
+		}
+	}
+	app.cursorCol = col
 }
 
 func (app *Application) moveAfterExcelEdit(exitKey string, cfg *Config) {
@@ -177,19 +288,15 @@ func (app *Application) moveAfterExcelEdit(exitKey string, cfg *Config) {
 		if app.tabOriginCol < 0 {
 			app.tabOriginCol = app.cursorCol
 		}
-		app.moveRightExcel(cfg)
+		app.moveRightExcel(cfg, true)
 	case keys.ShiftTab:
-		if app.cursorCol > 0 {
-			app.cursorCol--
-		}
+		app.moveLeftExcel()
 	case keys.Right:
 		app.tabOriginCol = -1
-		app.moveRightExcel(cfg)
+		app.moveRightExcel(cfg, false)
 	case keys.Left:
 		app.tabOriginCol = -1
-		if app.cursorCol > 0 {
-			app.cursorCol--
-		}
+		app.moveLeftExcel()
 	}
 }
 
@@ -238,6 +345,9 @@ func (app *Application) editCellExcel(initialText string, isDirect bool, cfg *Co
 	modifiedAfter := cursor.Modified()
 	if app.cursorRow.Row == app.autoBlankRow && !isRowEmpty(app.autoBlankRow) {
 		app.commitAutoBlankRow()
+	}
+	if app.cursorRow.Row == app.autoBlankCellRow && app.cursorCol == app.autoBlankCellCol && text != "" {
+		app.commitAutoBlankCell()
 	}
 	app.updateSoftDirty(modifiedBefore, modifiedAfter)
 	app.moveAfterExcelEdit(exitKey, cfg)
@@ -312,11 +422,11 @@ func (app *Application) handleExcelKey(ch string, cfg *Config, cellWidth *CellWi
 		app.clearCache()
 	case keys.PageDown:
 		app.tabOriginCol = -1
-		app.pruneAutoBlankRow()
+		app.pruneAutoPending()
 		app.pageDown()
 	case keys.PageUp, keys.CtrlB:
 		app.tabOriginCol = -1
-		app.pruneAutoBlankRow()
+		app.pruneAutoPending()
 		app.pageUp()
 	case keys.Down, keys.CtrlN:
 		app.tabOriginCol = -1
@@ -328,34 +438,44 @@ func (app *Application) handleExcelKey(ch string, cfg *Config, cellWidth *CellWi
 		app.moveUpExcel()
 	case keys.Left:
 		app.tabOriginCol = -1
-		if app.cursorCol > 0 {
-			app.cursorCol--
-		}
+		app.moveLeftExcel()
 	case keys.ShiftTab:
-		if app.cursorCol > 0 {
-			app.cursorCol--
-		}
+		app.moveLeftExcel()
 	case keys.Right:
 		app.tabOriginCol = -1
-		app.moveRightExcel(cfg)
+		app.moveRightExcel(cfg, false)
 	case keys.CtrlI:
-		app.moveRightExcel(cfg)
+		app.moveRightExcel(cfg, true)
+	case keys.CtrlUp:
+		app.tabOriginCol = -1
+		app.ctrlMoveVertical(false)
+	case keys.CtrlDown:
+		app.tabOriginCol = -1
+		app.ctrlMoveVertical(true)
+	case keys.CtrlLeft:
+		app.tabOriginCol = -1
+		app.ctrlMoveHorizontal(false)
+	case keys.CtrlRight:
+		app.tabOriginCol = -1
+		app.ctrlMoveHorizontal(true)
 	case keys.Home, keys.CtrlA:
 		app.tabOriginCol = -1
+		app.pruneAutoBlankCell()
 		app.cursorCol = 0
 	case keys.End, keys.CtrlE:
 		app.tabOriginCol = -1
+		app.pruneAutoBlankCell()
 		app.cursorCol = len(app.cursorRow.Cell) - 1
-	case "\x1B<", "\x1B[1;5H":
+	case "\x1B<", keys.CtrlHome:
 		app.tabOriginCol = -1
-		app.pruneAutoBlankRow()
+		app.pruneAutoPending()
 		app.cursorRow = app.Front()
 		app.startRow = app.Front()
 		app.cursorCol = 0
 		app.startCol = 0
-	case "\x1B>", "\x1B[1;5F":
+	case "\x1B>", keys.CtrlEnd:
 		app.tabOriginCol = -1
-		app.pruneAutoBlankRow()
+		app.pruneAutoPending()
 		app.cursorRow = app.Back()
 	case keys.F2, "\x1Br":
 		message = app.editCellExcel(app.cursorRow.Cell[app.cursorCol].Text(), false, cfg)
@@ -363,6 +483,9 @@ func (app *Application) handleExcelKey(ch string, cfg *Config, cellWidth *CellWi
 		message = cmdEditCellExtEditor(app)
 		if app.cursorRow.Row == app.autoBlankRow && !isRowEmpty(app.autoBlankRow) {
 			app.commitAutoBlankRow()
+		}
+		if app.cursorRow.Row == app.autoBlankCellRow && app.cursorCol == app.autoBlankCellCol && app.cursorRow.Cell[app.cursorCol].Text() != "" {
+			app.commitAutoBlankCell()
 		}
 	case keys.Delete, keys.Backspace, keys.CtrlH:
 		message = app.clearCurrentCell()
@@ -388,38 +511,41 @@ func (app *Application) handleExcelKey(ch string, cfg *Config, cellWidth *CellWi
 	case "\x1BP":
 		message = app.cmdPaste(pasteBefore)
 	case "\x1By":
+		app.pruneAutoBlankCell()
 		message = app.cmdYankMenu()
 	case "\x1Bd":
-		app.pruneAutoBlankRow()
+		app.pruneAutoPending()
 		message = app.cmdDeleteMenu(cfg)
 	case "\x1Bo":
+		app.pruneAutoBlankCell()
 		message = app.insertEmptyRowExcel(true, cfg)
 	case keys.CtrlO:
+		app.pruneAutoBlankCell()
 		message = app.insertEmptyRowExcel(false, cfg)
 	case "\x1Bi":
 		message = app.cmdInsertCell(false, cfg)
 	case "\x1Ba":
 		message = app.cmdInsertCell(true, cfg)
 	case "\x1BI":
-		app.pruneAutoBlankRow()
+		app.pruneAutoPending()
 		message = app.cmdInsertColumn(false, cfg)
 	case "\x1BA":
-		app.pruneAutoBlankRow()
+		app.pruneAutoPending()
 		message = app.cmdInsertColumn(true, cfg)
 	case keys.CtrlF, "\x1B/":
-		app.pruneAutoBlankRow()
+		app.pruneAutoPending()
 		message = app.cmdSearchPrompt(true)
 	case "\x1B?":
-		app.pruneAutoBlankRow()
+		app.pruneAutoPending()
 		message = app.cmdSearchPrompt(false)
 	case "\x1Bn":
-		app.pruneAutoBlankRow()
+		app.pruneAutoPending()
 		message = app.cmdSearchNext(false)
 	case "\x1BN":
-		app.pruneAutoBlankRow()
+		app.pruneAutoPending()
 		message = app.cmdSearchNext(true)
 	case "\x1Bs", "\x1BS":
-		app.pruneAutoBlankRow()
+		app.pruneAutoPending()
 		message = app.cmdSort(cfg, ch == "\x1Bs")
 	case "\x1B\"":
 		app.toggleQuoteCurrentCell()
