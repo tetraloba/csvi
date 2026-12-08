@@ -64,9 +64,10 @@ func skkInit() {
 	})
 }
 
-func (m *ManualCtl) ReadLine(out io.Writer, prompt, defaultStr string, c candidate.Candidate) (string, error) {
+func (m *ManualCtl) newCellEditor(out io.Writer, prompt, defaultStr string, c candidate.Candidate) *readline.Editor {
 	skkInit()
 	editor := &readline.Editor{
+		Tty:     m.Tty,
 		Writer:  out,
 		Default: defaultStr,
 		History: c,
@@ -86,6 +87,14 @@ func (m *ManualCtl) ReadLine(out io.Writer, prompt, defaultStr string, c candida
 		PredictColor: predictColor,
 		Clipboard:    &m.clipBoard,
 	}
+	editor.BindKey(keys.CtrlG, readline.CmdInterrupt)
+	editor.BindKey(keys.Escape+keys.CtrlG, readline.CmdInterrupt)
+	editor.BindKey(keys.CtrlL, readline.CmdRepaintLine)
+	return editor
+}
+
+func (m *ManualCtl) ReadLine(out io.Writer, prompt, defaultStr string, c candidate.Candidate) (string, error) {
+	editor := m.newCellEditor(out, prompt, defaultStr, c)
 	if len(c) > 0 {
 		editor.BindKey(keys.CtrlI, &completion.CmdCompletion2{
 			Candidates: func([]string) ([]string, []string) {
@@ -95,15 +104,68 @@ func (m *ManualCtl) ReadLine(out io.Writer, prompt, defaultStr string, c candida
 	}
 
 	defer io.WriteString(out, ansi.CURSOR_OFF)
-	editor.BindKey(keys.CtrlG, readline.CmdInterrupt)
-	editor.BindKey(keys.Escape+keys.CtrlG, readline.CmdInterrupt)
-	editor.BindKey(keys.CtrlL, readline.CmdRepaintLine)
 	return editor.ReadLine(context.Background())
+}
+
+// ReadLineExcel reads a cell value in Excel-like mode.
+// When isDirect is true, arrow keys commit the input and return the pressed key
+// so the caller can move to the adjacent cell. Pressing F2 toggles between
+// direct-entry mode and in-cell cursor editing mode.
+func (m *ManualCtl) ReadLineExcel(out io.Writer, prompt, defaultStr string, c candidate.Candidate, isDirect bool) (string, string, error) {
+	editor := m.newCellEditor(out, prompt, defaultStr, c)
+	if len(c) > 0 {
+		editor.BindKey(keys.Escape+keys.CtrlI, &completion.CmdCompletion2{
+			Candidates: func([]string) ([]string, []string) {
+				return []string(c), []string(c)
+			},
+		})
+	}
+
+	var exitKey string
+	editInside := !isDirect
+
+	bindCommit := func(k keys.Code, resultKey string) {
+		editor.BindKey(k, readline.NewGoCommand("EXCEL_COMMIT", func(ctx context.Context, buf *readline.Buffer) readline.Result {
+			exitKey = resultKey
+			return readline.ENTER
+		}))
+	}
+	bindCommit(keys.Enter, keys.Enter)
+	bindCommit("\n", keys.Enter)
+	bindCommit(keys.CtrlI, keys.CtrlI)
+	bindCommit(keys.ShiftTab, keys.ShiftTab)
+	bindCommit(keys.Up, keys.Up)
+	bindCommit(keys.Down, keys.Down)
+
+	editor.BindKey(keys.Left, readline.NewGoCommand("EXCEL_LEFT", func(ctx context.Context, buf *readline.Buffer) readline.Result {
+		if editInside {
+			return readline.CmdBackwardChar.Call(ctx, buf)
+		}
+		exitKey = keys.Left
+		return readline.ENTER
+	}))
+	editor.BindKey(keys.Right, readline.NewGoCommand("EXCEL_RIGHT", func(ctx context.Context, buf *readline.Buffer) readline.Result {
+		if editInside {
+			return readline.CmdForwardChar.Call(ctx, buf)
+		}
+		exitKey = keys.Right
+		return readline.ENTER
+	}))
+	editor.BindKey(keys.F2, readline.NewGoCommand("EXCEL_TOGGLE_EDIT", func(ctx context.Context, buf *readline.Buffer) readline.Result {
+		editInside = !editInside
+		return readline.CONTINUE
+	}))
+	editor.BindKey(keys.Escape+keys.Escape, readline.CmdInterrupt)
+
+	defer io.WriteString(out, ansi.CURSOR_OFF)
+	text, err := editor.ReadLine(context.Background())
+	return text, exitKey, err
 }
 
 func (m *ManualCtl) GetFilename(out io.Writer, prompt, defaultStr string) (string, error) {
 	skkInit()
 	editor := &readline.Editor{
+		Tty:     m.Tty,
 		Writer:  out,
 		Default: defaultStr,
 		Cursor:  len(defaultStr) - len(filepath.Ext(defaultStr)),

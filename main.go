@@ -239,23 +239,31 @@ func cellsAfter(cells []uncsv.Cell, n int) []uncsv.Cell {
 }
 
 type Application struct {
-	csvLines     *list.List
-	removedRows  []*uncsv.Row
-	out          io.Writer
-	dirty        int
-	lastSavePath string
-	startRow     *RowPtr
-	cursorRow    *RowPtr
-	startCol     int
-	cursorCol    int
-	screenWidth  int
-	screenHeight int
-	headCache    map[int]string
-	bodyCache    map[int]string
-	lfCount      int
-	fetchFunc    func() (*uncsv.Row, error)
-	tryFetchFunc func() (*uncsv.Row, error)
-	ctrlC        *ScopedInterrupt
+	csvLines      *list.List
+	removedRows   []*uncsv.Row
+	out           io.Writer
+	dirty         int
+	lastSavePath  string
+	startRow      *RowPtr
+	cursorRow     *RowPtr
+	startCol      int
+	cursorCol     int
+	screenWidth   int
+	screenHeight  int
+	headCache     map[int]string
+	bodyCache     map[int]string
+	lfCount       int
+	fetchFunc     func() (*uncsv.Row, error)
+	tryFetchFunc  func() (*uncsv.Row, error)
+	ctrlC         *ScopedInterrupt
+	excelMode     bool
+	tabOriginCol  int
+	autoBlankRow  *uncsv.Row
+	prevLastTerm  string
+	lastSearch    func(context.Context, *RowPtr, int, string) (*RowPtr, int, error)
+	lastSearchRev func(context.Context, *RowPtr, int, string) (*RowPtr, int, error)
+	lastWord      string
+	killbuffer    pasteFunc
 	*Config
 }
 
@@ -264,12 +272,16 @@ func (app *Application) CurrentCol() int     { return app.cursorCol }
 
 func (cfg *Config) newApplication(out io.Writer) *Application {
 	return &Application{
-		headCache: map[int]string{},
-		bodyCache: map[int]string{},
-		Config:    cfg,
-		csvLines:  list.New(),
-		out:       out,
-		ctrlC:     NewScopedInterrupt(),
+		headCache:     map[int]string{},
+		bodyCache:     map[int]string{},
+		Config:        cfg,
+		csvLines:      list.New(),
+		out:           out,
+		ctrlC:         NewScopedInterrupt(),
+		excelMode:     cfg.Excel,
+		tabOriginCol:  -1,
+		lastSearch:    searchForward,
+		lastSearchRev: searchBackward,
 	}
 }
 
@@ -431,6 +443,9 @@ func (app *Application) printStatusLine() {
 			n += first(io.WriteString(app.out, "[ANSI]"))
 		}
 	}
+	if app.excelMode {
+		n += first(io.WriteString(app.out, "[EXCEL]"))
+	}
 	if 0 <= app.cursorCol && app.cursorCol < len(app.cursorRow.Cell) {
 		n += first(fmt.Fprintf(app.out, "(%d,%d/%d): ",
 			app.cursorCol+1,
@@ -493,6 +508,7 @@ type Config struct {
 	OutputSep       string
 	SavePath        string
 	ExtEditor       func(string, *Application) (string, error)
+	Excel           bool
 }
 
 func (cfg Config) validate(row *RowPtr, col int, text string) (string, error) {
@@ -573,6 +589,7 @@ func (app *Application) readlineAndValidate(prompt, text string, row *RowPtr, co
 }
 
 func (app *Application) cmdQuit() (*Result, error) {
+	app.pruneAutoBlankRow()
 	if !app.ReadOnly && app.IsDirty() {
 		ch, err := app.MessageAndGetKey(`Quit: Save changes ? ["y": save, "n": quit without saving, other: cancel]`)
 		if err != nil {
@@ -697,9 +714,6 @@ func (cfg *Config) edit(fetch func() (*uncsv.Row, error), out io.Writer) (*Resul
 	app.cursorCol = 0
 	app.cursorRow = app.Front()
 
-	lastSearch := searchForward
-	lastSearchRev := searchBackward
-	lastWord := ""
 	var lastWidth, lastHeight int
 
 	keyWorker := nonblock.New(pilot.GetKey, fetch)
@@ -721,7 +735,6 @@ func (cfg *Config) edit(fetch func() (*uncsv.Row, error), out io.Writer) (*Resul
 		fmt.Fprintln(out, s)
 	}
 	message := cfg.Message
-	var killbuffer pasteFunc
 	for {
 		app.screenHeight = allScreenHeight - len(cfg.Titles)
 		app.screenHeight -= cfg.HeaderLines
@@ -792,428 +805,26 @@ func (cfg *Config) edit(fetch func() (*uncsv.Row, error), out io.Writer) (*Resul
 				return &Result{Application: app}, err
 			}
 			message = cmdResult.Message
+		} else if ch == "\x1Be" {
+			app.excelMode = !app.excelMode
+			app.tabOriginCol = -1
+			if !app.excelMode {
+				app.pruneAutoBlankRow()
+				message = "Vi mode"
+			} else {
+				message = "Excel mode"
+			}
+		} else if app.excelMode {
+			var rc *Result
+			rc, message = app.handleExcelKey(ch, cfg, cellWidth)
+			if rc != nil {
+				return rc, nil
+			}
 		} else {
-			switch ch {
-			case keys.CtrlL:
-				app.clearCache()
-			case "L":
-				newEncoding, err := pilot.ReadLine(out, "This will discard all unsaved changes. Switch encoding to:", "", ianaNames)
-				if err != nil {
-					message = err.Error()
-					break
-				}
-				if err := mode.SetEncoding(newEncoding); err != nil {
-					message = err.Error()
-					break
-				}
-				mode.NonUTF8 = true
-				for p := app.Front(); p != nil; p = p.Next() {
-					p.Restore(mode)
-				}
-				app.resetSoftDirty()
-				app.clearCache()
-			case "q", keys.AltQ:
-				if rc, err := app.cmdQuit(); err != nil {
-					message = err.Error()
-				} else if rc != nil {
-					return rc, nil
-				}
-			case keys.CtrlF, keys.PageDown:
-				for i := 0; i < app.screenHeight-1; i++ {
-					if next := app.cursorRow.Next(); next != nil {
-						app.cursorRow = next
-					} else {
-						break
-					}
-					if next := app.startRow.Next(); next != nil {
-						app.startRow = next
-					}
-				}
-			case keys.CtrlB, keys.PageUp:
-				for i := 0; i < app.screenHeight-1; i++ {
-					if prev := app.cursorRow.Prev(); prev != nil {
-						app.cursorRow = prev
-					} else {
-						break
-					}
-					if prev := app.startRow.Prev(); prev != nil {
-						app.startRow = prev
-					}
-				}
-			case "j", keys.Down, keys.CtrlN, keys.Enter:
-				if next := app.cursorRow.Next(); next != nil {
-					app.cursorRow = next
-				}
-			case "k", keys.Up, keys.CtrlP:
-				if prev := app.cursorRow.Prev(); prev != nil {
-					app.cursorRow = prev
-				}
-			case "h", keys.Left, keys.ShiftTab:
-				if app.cursorCol > 0 {
-					app.cursorCol--
-				}
-			case "l", keys.Right, keys.CtrlI:
-				app.cursorCol++
-			case "0", "^", keys.CtrlA:
-				app.cursorCol = 0
-			case "$", keys.CtrlE:
-				app.cursorCol = len(app.cursorRow.Cell) - 1
-			case "g":
-				ch, err := app.MessageAndGetKey("g- [\"g\": move to the beginning of file ]")
-				if err == nil && ch == "g" {
-					app.cursorRow = app.Front()
-					app.startRow = app.Front()
-					app.cursorCol = 0
-					app.startCol = 0
-				}
-			case "<":
-				app.cursorRow = app.Front()
-				app.startRow = app.Front()
-				app.cursorCol = 0
-				app.startCol = 0
-			case ">", "G":
-				app.cursorRow = app.Back()
-			case "n":
-				if lastWord == "" {
-					break
-				}
-				ctx, cancel := app.withSlowOperation("Searching...")
-				r, c, err := lastSearch(ctx, app.cursorRow, app.cursorCol, lastWord)
-				cancel()
-				if err != nil {
-					message = err.Error()
-					break
-				}
-				if r == nil {
-					message = fmt.Sprintf("%s: not found", lastWord)
-					break
-				}
-				app.cursorRow = r
-				app.cursorCol = c
-			case "N":
-				if lastWord == "" {
-					break
-				}
-				ctx, cancel := app.withSlowOperation("Searching...")
-				r, c, err := lastSearchRev(ctx, app.cursorRow, app.cursorCol, lastWord)
-				cancel()
-				if err != nil {
-					message = err.Error()
-					break
-				}
-				if r == nil {
-					message = fmt.Sprintf("%s: not found", lastWord)
-					break
-				}
-				app.cursorRow = r
-				app.cursorCol = c
-			case "*", "#":
-				app.clearCache()
-				if ch == "*" || ch == "#" {
-					lastWord = app.cursorRow.Cell[app.cursorCol].Text()
-				}
-				if ch == "*" {
-					lastSearch = searchExactForward
-					lastSearchRev = searchExactBackward
-				} else {
-					lastSearch = searchExactBackward
-					lastSearchRev = searchExactForward
-				}
-				ctx, cancel := app.withSlowOperation("Searching...")
-				r, c, err := lastSearch(ctx, app.cursorRow, app.cursorCol, lastWord)
-				cancel()
-				if err != nil {
-					message = err.Error()
-					break
-				}
-				if r == nil {
-					message = fmt.Sprintf("%s: not found", lastWord)
-					break
-				}
-				app.cursorRow = r
-				app.cursorCol = c
-			case "/", "?":
-				var err error
-				app.clearCache()
-				lastWord, err = pilot.ReadLine(out, ch, "", nil)
-				if err != nil {
-					if err != readline.CtrlC {
-						message = err.Error()
-					}
-					break
-				}
-				if ch == "/" {
-					lastSearch = searchForward
-					lastSearchRev = searchBackward
-				} else {
-					lastSearch = searchBackward
-					lastSearchRev = searchForward
-				}
-				ctx, cancel := app.withSlowOperation("Searching...")
-				r, c, err := lastSearch(ctx, app.cursorRow, app.cursorCol, lastWord)
-				cancel()
-				if err != nil {
-					message = err.Error()
-					break
-				}
-				if r == nil {
-					message = fmt.Sprintf("%s: not found", lastWord)
-					break
-				}
-				app.cursorRow = r
-				app.cursorCol = c
-			case "o":
-				if cfg.ProtectHeader && app.cursorRow.lnum+1 < cfg.HeaderLines {
-					message = msgProtectHeader
-					break
-				}
-				if cfg.ReadOnly {
-					message = msgReadOnly
-					break
-				}
-				newRow := uncsv.NewRow(mode)
-				newRow.Term = app.cursorRow.Term
-				if app.cursorRow.Term == "" {
-					app.cursorRow.Term = mode.DefaultTerm
-				}
-				if cfg.FixColumn {
-					for len(newRow.Cell) < len(app.cursorRow.Cell) {
-						newRow.Insert(0, "", mode)
-					}
-				}
-				app.cursorRow = app.cursorRow.InsertAfter(&newRow)
-				app.repaint()
-				app.clearCache()
-				newCol := app.cursorCol
-				if app.cursorCol >= len(app.cursorRow.Cell) {
-					newCol = len(app.cursorRow.Cell) - 1
-				}
-				if text, err := app.readlineAndValidate("new line>", "", app.cursorRow, newCol); err == nil {
-					app.cursorRow.Replace(newCol, text, mode)
-				}
-				app.setHardDirty()
-			case "O":
-				if m := cfg.checkWriteProtect(app.cursorRow); m != "" {
-					message = m
-					break
-				}
-				startPrevP := app.startRow.Prev()
-				newRow := uncsv.NewRow(mode)
-				if cfg.FixColumn {
-					for len(newRow.Cell) < len(app.cursorRow.Cell) {
-						newRow.Insert(0, "", mode)
-					}
-				}
-				app.cursorRow = app.cursorRow.InsertBefore(&newRow)
-				if startPrevP != nil {
-					app.startRow = startPrevP.Next()
-				} else {
-					app.startRow = app.Front()
-				}
-				app.repaint()
-				app.clearCache()
-				newCol := app.cursorCol
-				if app.cursorCol >= len(app.cursorRow.Cell) {
-					newCol = len(app.cursorRow.Cell) - 1
-				}
-				if text, err := app.readlineAndValidate("new line>", "", app.cursorRow, newCol); err == nil {
-					app.cursorRow.Replace(newCol, text, mode)
-				}
-				app.setHardDirty()
-			case "i":
-				if m := cfg.checkWriteProtectAndColumn(app.cursorRow); m != "" {
-					message = m
-					break
-				}
-				app.clearCache()
-				if text, err := app.readlineAndValidate("insert cell>", "", app.cursorRow, app.cursorCol); err == nil {
-					if cells := app.cursorRow.Cell; len(cells) == 1 && cells[0].Text() == "" {
-						app.cursorRow.Replace(app.cursorCol, text, mode)
-					} else {
-						app.cursorRow.Insert(app.cursorCol, text, mode)
-						app.cursorCol++
-					}
-					app.setHardDirty()
-				}
-			case "a":
-				if m := cfg.checkWriteProtectAndColumn(app.cursorRow); m != "" {
-					message = m
-					break
-				}
-				if cells := app.cursorRow.Cell; len(cells) == 1 && cells[0].Text() == "" {
-					// current column is the last one and it is empty
-					app.clearCache()
-					if text, err := app.readlineAndValidate("append cell>", "", app.cursorRow, app.cursorCol); err == nil {
-						app.cursorRow.Replace(app.cursorCol, text, mode)
-					}
-				} else {
-					app.cursorCol++
-					app.cursorRow.Insert(app.cursorCol, "", mode)
-					app.repaint()
-					app.clearCache()
-					if text, err := app.readlineAndValidate("append cell>", "", app.cursorRow, app.cursorCol); err != nil {
-						// cancel
-						app.cursorRow.Delete(app.cursorCol)
-						app.cursorCol--
-					} else {
-						app.cursorRow.Replace(app.cursorCol, text, mode)
-					}
-				}
-				app.setHardDirty()
-			case "R":
-				message = cmdEditCellExtEditor(app)
-			case "r", keys.F2:
-				message = cmdEditCell(app)
-			case "u":
-				modifiedBefore := app.cursorRow.Cell[app.cursorCol].Modified()
-				app.cursorRow.Cell[app.cursorCol].Restore(mode)
-				app.updateSoftDirty(modifiedBefore, false)
-			case "Y":
-				killbuffer = app.yankCurrentRow(app.cursorRow)
-			case "y":
-				ch, err := app.MessageAndGetKey(`Yank ? ["l"/"v"/SPACE/TAB/C-F/→: cell, "y"/"r": row, "|"/"c": column]`)
-				if err != nil {
-					message = err.Error()
-					break
-				}
-				switch ch {
-				case "l", "v", " ", "\t", keys.CtrlF, keys.Right:
-					killbuffer = app.yankCurrentCell(app.cursorRow, app.cursorCol)
-				case "y", "r":
-					killbuffer = app.yankCurrentRow(app.cursorRow)
-				case "|", "c":
-					if y, err := app.yankCurrentColumn(app.cursorCol); err != nil {
-						message = err.Error()
-					} else {
-						killbuffer = y
-					}
-				}
-			case "d":
-				if m := cfg.checkWriteProtect(app.cursorRow); m != "" {
-					message = m
-					break
-				}
-				if cfg.FixColumn {
-					ch, err = app.MessageAndGetKey(`Delete ? ["d"/"r": row]`)
-				} else {
-					ch, err = app.MessageAndGetKey(`Delete ? ["l"/"v"/SPACE/TAB/C-F/→: cell, "d"/"r": row, "|"/"c": column]`)
-				}
-				if err != nil {
-					message = err.Error()
-					break
-				}
-				switch ch {
-				case "l", "v", " ", "\t", keys.CtrlF, keys.Right:
-					if m := cfg.checkWriteProtectAndColumn(app.cursorRow); m != "" {
-						message = m
-						break
-					}
-					killbuffer = app.removeCurrentCell(app.cursorRow, app.cursorCol)
-				case "d", "r":
-					killbuffer = app.removeCurrentRow(&app.startRow, &app.cursorRow)
-					app.repaint()
-					app.clearCache()
-				case "|", "c":
-					if m := cfg.checkWriteProtectAndColumn(app.cursorRow); m != "" {
-						message = m
-						break
-					}
-					if k, err := app.removeCurrentColumn(app.cursorCol); err != nil {
-						message = err.Error()
-						break
-					} else {
-						killbuffer = k
-					}
-					app.repaint()
-					app.clearCache()
-				}
-				app.setHardDirty()
-			case "p", "P", keys.AltP:
-				if killbuffer == nil {
-					break
-				}
-				pt := pasteAfter
-				if ch == "P" {
-					pt = pasteBefore
-				} else if ch == keys.AltP {
-					pt = pasteOver
-				}
-				if err := killbuffer(&app.startRow, &app.cursorRow, &app.cursorCol, pt); err != nil {
-					message = err.Error()
-					break
-				}
-				app.repaint()
-				app.clearCache()
-				app.setHardDirty()
-			case "x":
-				if m := cfg.checkWriteProtect(app.cursorRow); m != "" {
-					message = m
-					break
-				}
-				cursor := &app.cursorRow.Cell[app.cursorCol]
-				modifiedBefore := cursor.Modified()
-				q := cursor.IsQuoted()
-				app.cursorRow.Replace(app.cursorCol, "", mode)
-				if q {
-					*cursor = cursor.Quote(mode)
-				}
-				modifiedAfter := cursor.Modified()
-				app.updateSoftDirty(modifiedBefore, modifiedAfter)
-			case "\"":
-				cursor := &app.cursorRow.Cell[app.cursorCol]
-				modifiedBefore := cursor.Modified()
-				if cursor.IsQuoted() {
-					app.cursorRow.Replace(app.cursorCol, cursor.Text(), mode)
-				} else {
-					*cursor = cursor.Quote(mode)
-				}
-				modifiedAfter := cursor.Modified()
-				app.updateSoftDirty(modifiedBefore, modifiedAfter)
-			case "s", "S":
-				message = app.cmdSort(cfg, ch == "s")
-			case "w":
-				if msg, err := app.cmdSave(); err != nil {
-					message = err.Error()
-				} else {
-					message = msg
-				}
-				app.clearCache()
-			case "]":
-				app.widen(cellWidth)
-			case "[":
-				app.narrow(cellWidth)
-			case "=":
-				app.fitWidthCurrent(cellWidth)
-			case "\x1B=":
-				app.fitWidthAll(cellWidth)
-			case "I":
-				if m := cfg.checkWriteProtectAndColumn(app.cursorRow); m != "" {
-					message = m
-					break
-				}
-				if m := app.drainAllDataWithMessage(); m != "" {
-					message = m
-					break
-				}
-				for p := app.Front(); p != nil; p = p.Next() {
-					var newCell uncsv.Cell
-					p.InsertCell(app.cursorCol, newCell, app.Config.Mode)
-				}
-				app.clearCache()
-			case "A":
-				if m := cfg.checkWriteProtectAndColumn(app.cursorRow); m != "" {
-					message = m
-					break
-				}
-				if m := app.drainAllDataWithMessage(); m != "" {
-					message = m
-					break
-				}
-				for p := app.Front(); p != nil; p = p.Next() {
-					var newCell uncsv.Cell
-					p.InsertCell(app.cursorCol+1, newCell, app.Config.Mode)
-				}
-				app.clearCache()
+			var rc *Result
+			rc, message = app.handleViKey(ch, cfg, cellWidth)
+			if rc != nil {
+				return rc, nil
 			}
 		}
 		if L := len(app.cursorRow.Cell); L <= 0 {
@@ -1247,6 +858,453 @@ func (cfg *Config) edit(fetch func() (*uncsv.Row, error), out io.Writer) (*Resul
 		}
 		app.rewind()
 	}
+}
+
+func (app *Application) clearCurrentCell() string {
+	if m := app.checkWriteProtect(app.cursorRow); m != "" {
+		return m
+	}
+	cursor := &app.cursorRow.Cell[app.cursorCol]
+	modifiedBefore := cursor.Modified()
+	q := cursor.IsQuoted()
+	app.cursorRow.Replace(app.cursorCol, "", app.Mode)
+	if q {
+		*cursor = cursor.Quote(app.Mode)
+	}
+	modifiedAfter := cursor.Modified()
+	app.updateSoftDirty(modifiedBefore, modifiedAfter)
+	return ""
+}
+
+func (app *Application) undoCurrentCell() {
+	modifiedBefore := app.cursorRow.Cell[app.cursorCol].Modified()
+	app.cursorRow.Cell[app.cursorCol].Restore(app.Mode)
+	app.updateSoftDirty(modifiedBefore, false)
+}
+
+func (app *Application) toggleQuoteCurrentCell() {
+	cursor := &app.cursorRow.Cell[app.cursorCol]
+	modifiedBefore := cursor.Modified()
+	if cursor.IsQuoted() {
+		app.cursorRow.Replace(app.cursorCol, cursor.Text(), app.Mode)
+	} else {
+		*cursor = cursor.Quote(app.Mode)
+	}
+	modifiedAfter := cursor.Modified()
+	app.updateSoftDirty(modifiedBefore, modifiedAfter)
+}
+
+func (app *Application) pageDown() {
+	for i := 0; i < app.screenHeight-1; i++ {
+		if next := app.cursorRow.Next(); next != nil {
+			app.cursorRow = next
+		} else {
+			break
+		}
+		if next := app.startRow.Next(); next != nil {
+			app.startRow = next
+		}
+	}
+}
+
+func (app *Application) pageUp() {
+	for i := 0; i < app.screenHeight-1; i++ {
+		if prev := app.cursorRow.Prev(); prev != nil {
+			app.cursorRow = prev
+		} else {
+			break
+		}
+		if prev := app.startRow.Prev(); prev != nil {
+			app.startRow = prev
+		}
+	}
+}
+
+func (app *Application) cmdSwitchEncoding() string {
+	app.pruneAutoBlankRow()
+	newEncoding, err := app.Pilot.ReadLine(app.out, "This will discard all unsaved changes. Switch encoding to:", "", ianaNames)
+	if err != nil {
+		return err.Error()
+	}
+	if err := app.Mode.SetEncoding(newEncoding); err != nil {
+		return err.Error()
+	}
+	app.Mode.NonUTF8 = true
+	for p := app.Front(); p != nil; p = p.Next() {
+		p.Restore(app.Mode)
+	}
+	app.resetSoftDirty()
+	app.clearCache()
+	return ""
+}
+
+func (app *Application) runSearch(searchFunc func(context.Context, *RowPtr, int, string) (*RowPtr, int, error)) string {
+	ctx, cancel := app.withSlowOperation("Searching...")
+	r, c, err := searchFunc(ctx, app.cursorRow, app.cursorCol, app.lastWord)
+	cancel()
+	if err != nil {
+		return err.Error()
+	}
+	if r == nil {
+		return fmt.Sprintf("%s: not found", app.lastWord)
+	}
+	app.cursorRow = r
+	app.cursorCol = c
+	return ""
+}
+
+func (app *Application) cmdSearchNext(reverse bool) string {
+	if app.lastWord == "" {
+		return ""
+	}
+	if reverse {
+		return app.runSearch(app.lastSearchRev)
+	}
+	return app.runSearch(app.lastSearch)
+}
+
+func (app *Application) cmdSearchPrompt(forward bool) string {
+	prompt := "/"
+	if !forward {
+		prompt = "?"
+	}
+	app.clearCache()
+	word, err := app.Pilot.ReadLine(app.out, prompt, "", nil)
+	if err != nil {
+		if err != readline.CtrlC {
+			return err.Error()
+		}
+		return ""
+	}
+	app.lastWord = word
+	if forward {
+		app.lastSearch = searchForward
+		app.lastSearchRev = searchBackward
+	} else {
+		app.lastSearch = searchBackward
+		app.lastSearchRev = searchForward
+	}
+	return app.runSearch(app.lastSearch)
+}
+
+func (app *Application) cmdPaste(pt pasteType) string {
+	if app.killbuffer == nil {
+		return ""
+	}
+	if err := app.killbuffer(&app.startRow, &app.cursorRow, &app.cursorCol, pt); err != nil {
+		return err.Error()
+	}
+	if app.cursorRow.Row == app.autoBlankRow {
+		app.commitAutoBlankRow()
+	}
+	app.repaint()
+	app.clearCache()
+	app.setHardDirty()
+	return ""
+}
+
+func (app *Application) cmdYankMenu() string {
+	ch, err := app.MessageAndGetKey(`Yank ? ["l"/"v"/SPACE/TAB/C-F/→: cell, "y"/"r": row, "|"/"c": column]`)
+	if err != nil {
+		return err.Error()
+	}
+	switch ch {
+	case "l", "v", " ", "\t", keys.CtrlF, keys.Right:
+		app.killbuffer = app.yankCurrentCell(app.cursorRow, app.cursorCol)
+	case "y", "r":
+		app.killbuffer = app.yankCurrentRow(app.cursorRow)
+	case "|", "c":
+		if y, err := app.yankCurrentColumn(app.cursorCol); err != nil {
+			return err.Error()
+		} else {
+			app.killbuffer = y
+		}
+	}
+	return ""
+}
+
+func (app *Application) cmdDeleteMenu(cfg *Config) string {
+	if m := cfg.checkWriteProtect(app.cursorRow); m != "" {
+		return m
+	}
+	var ch string
+	var err error
+	if cfg.FixColumn {
+		ch, err = app.MessageAndGetKey(`Delete ? ["d"/"r": row]`)
+	} else {
+		ch, err = app.MessageAndGetKey(`Delete ? ["l"/"v"/SPACE/TAB/C-F/→: cell, "d"/"r": row, "|"/"c": column]`)
+	}
+	if err != nil {
+		return err.Error()
+	}
+	switch ch {
+	case "l", "v", " ", "\t", keys.CtrlF, keys.Right:
+		if m := cfg.checkWriteProtectAndColumn(app.cursorRow); m != "" {
+			return m
+		}
+		app.killbuffer = app.removeCurrentCell(app.cursorRow, app.cursorCol)
+	case "d", "r":
+		app.killbuffer = app.removeCurrentRow(&app.startRow, &app.cursorRow)
+		app.repaint()
+		app.clearCache()
+	case "|", "c":
+		if m := cfg.checkWriteProtectAndColumn(app.cursorRow); m != "" {
+			return m
+		}
+		k, err := app.removeCurrentColumn(app.cursorCol)
+		if err != nil {
+			return err.Error()
+		}
+		app.killbuffer = k
+		app.repaint()
+		app.clearCache()
+	}
+	app.setHardDirty()
+	return ""
+}
+
+func (app *Application) cmdInsertCell(after bool, cfg *Config) string {
+	if m := cfg.checkWriteProtectAndColumn(app.cursorRow); m != "" {
+		return m
+	}
+	if !after {
+		app.clearCache()
+		if text, err := app.readlineAndValidate("insert cell>", "", app.cursorRow, app.cursorCol); err == nil {
+			if cells := app.cursorRow.Cell; len(cells) == 1 && cells[0].Text() == "" {
+				app.cursorRow.Replace(app.cursorCol, text, app.Mode)
+			} else {
+				app.cursorRow.Insert(app.cursorCol, text, app.Mode)
+				app.cursorCol++
+			}
+			app.commitAutoBlankRow()
+			app.setHardDirty()
+		}
+		return ""
+	}
+	if cells := app.cursorRow.Cell; len(cells) == 1 && cells[0].Text() == "" {
+		// current column is the last one and it is empty
+		app.clearCache()
+		if text, err := app.readlineAndValidate("append cell>", "", app.cursorRow, app.cursorCol); err == nil {
+			app.cursorRow.Replace(app.cursorCol, text, app.Mode)
+			if !isRowEmpty(app.autoBlankRow) {
+				app.commitAutoBlankRow()
+			}
+		}
+	} else {
+		app.cursorCol++
+		app.cursorRow.Insert(app.cursorCol, "", app.Mode)
+		app.repaint()
+		app.clearCache()
+		if text, err := app.readlineAndValidate("append cell>", "", app.cursorRow, app.cursorCol); err != nil {
+			// cancel
+			app.cursorRow.Delete(app.cursorCol)
+			app.cursorCol--
+		} else {
+			app.cursorRow.Replace(app.cursorCol, text, app.Mode)
+			app.commitAutoBlankRow()
+		}
+	}
+	app.setHardDirty()
+	return ""
+}
+
+func (app *Application) cmdInsertColumn(after bool, cfg *Config) string {
+	if m := cfg.checkWriteProtectAndColumn(app.cursorRow); m != "" {
+		return m
+	}
+	if m := app.drainAllDataWithMessage(); m != "" {
+		return m
+	}
+	col := app.cursorCol
+	if after {
+		col++
+	}
+	for p := app.Front(); p != nil; p = p.Next() {
+		var newCell uncsv.Cell
+		p.InsertCell(col, newCell, app.Config.Mode)
+	}
+	app.clearCache()
+	app.setHardDirty()
+	return ""
+}
+
+func (app *Application) handleViKey(ch string, cfg *Config, cellWidth *CellWidth) (*Result, string) {
+	var message string
+	mode := app.Mode
+	switch ch {
+	case keys.CtrlL:
+		app.clearCache()
+	case "L":
+		message = app.cmdSwitchEncoding()
+	case "q", keys.AltQ:
+		if rc, err := app.cmdQuit(); err != nil {
+			message = err.Error()
+		} else if rc != nil {
+			return rc, ""
+		}
+	case keys.CtrlF, keys.PageDown:
+		app.pageDown()
+	case keys.CtrlB, keys.PageUp:
+		app.pageUp()
+	case "j", keys.Down, keys.CtrlN, keys.Enter:
+		if next := app.cursorRow.Next(); next != nil {
+			app.cursorRow = next
+		}
+	case "k", keys.Up, keys.CtrlP:
+		if prev := app.cursorRow.Prev(); prev != nil {
+			app.cursorRow = prev
+		}
+	case "h", keys.Left, keys.ShiftTab:
+		if app.cursorCol > 0 {
+			app.cursorCol--
+		}
+	case "l", keys.Right, keys.CtrlI:
+		app.cursorCol++
+	case "0", "^", keys.CtrlA:
+		app.cursorCol = 0
+	case "$", keys.CtrlE:
+		app.cursorCol = len(app.cursorRow.Cell) - 1
+	case "g":
+		ch, err := app.MessageAndGetKey("g- [\"g\": move to the beginning of file ]")
+		if err == nil && ch == "g" {
+			app.cursorRow = app.Front()
+			app.startRow = app.Front()
+			app.cursorCol = 0
+			app.startCol = 0
+		}
+	case "<":
+		app.cursorRow = app.Front()
+		app.startRow = app.Front()
+		app.cursorCol = 0
+		app.startCol = 0
+	case ">", "G":
+		app.cursorRow = app.Back()
+	case "n":
+		message = app.cmdSearchNext(false)
+	case "N":
+		message = app.cmdSearchNext(true)
+	case "*", "#":
+		app.clearCache()
+		app.lastWord = app.cursorRow.Cell[app.cursorCol].Text()
+		if ch == "*" {
+			app.lastSearch = searchExactForward
+			app.lastSearchRev = searchExactBackward
+		} else {
+			app.lastSearch = searchExactBackward
+			app.lastSearchRev = searchExactForward
+		}
+		message = app.runSearch(app.lastSearch)
+	case "/", "?":
+		message = app.cmdSearchPrompt(ch == "/")
+	case "o":
+		if cfg.ProtectHeader && app.cursorRow.lnum+1 < cfg.HeaderLines {
+			message = msgProtectHeader
+			break
+		}
+		if cfg.ReadOnly {
+			message = msgReadOnly
+			break
+		}
+		newRow := uncsv.NewRow(mode)
+		newRow.Term = app.cursorRow.Term
+		if app.cursorRow.Term == "" {
+			app.cursorRow.Term = mode.DefaultTerm
+		}
+		if cfg.FixColumn {
+			for len(newRow.Cell) < len(app.cursorRow.Cell) {
+				newRow.Insert(0, "", mode)
+			}
+		}
+		app.cursorRow = app.cursorRow.InsertAfter(&newRow)
+		app.repaint()
+		app.clearCache()
+		newCol := app.cursorCol
+		if app.cursorCol >= len(app.cursorRow.Cell) {
+			newCol = len(app.cursorRow.Cell) - 1
+		}
+		if text, err := app.readlineAndValidate("new line>", "", app.cursorRow, newCol); err == nil {
+			app.cursorRow.Replace(newCol, text, mode)
+		}
+		app.setHardDirty()
+	case "O":
+		if m := cfg.checkWriteProtect(app.cursorRow); m != "" {
+			message = m
+			break
+		}
+		startPrevP := app.startRow.Prev()
+		newRow := uncsv.NewRow(mode)
+		if cfg.FixColumn {
+			for len(newRow.Cell) < len(app.cursorRow.Cell) {
+				newRow.Insert(0, "", mode)
+			}
+		}
+		app.cursorRow = app.cursorRow.InsertBefore(&newRow)
+		if startPrevP != nil {
+			app.startRow = startPrevP.Next()
+		} else {
+			app.startRow = app.Front()
+		}
+		app.repaint()
+		app.clearCache()
+		newCol := app.cursorCol
+		if app.cursorCol >= len(app.cursorRow.Cell) {
+			newCol = len(app.cursorRow.Cell) - 1
+		}
+		if text, err := app.readlineAndValidate("new line>", "", app.cursorRow, newCol); err == nil {
+			app.cursorRow.Replace(newCol, text, mode)
+		}
+		app.setHardDirty()
+	case "i":
+		message = app.cmdInsertCell(false, cfg)
+	case "a":
+		message = app.cmdInsertCell(true, cfg)
+	case "R":
+		message = cmdEditCellExtEditor(app)
+	case "r", keys.F2:
+		message = cmdEditCell(app)
+	case "u":
+		app.undoCurrentCell()
+	case "Y":
+		app.killbuffer = app.yankCurrentRow(app.cursorRow)
+	case "y":
+		message = app.cmdYankMenu()
+	case "d":
+		message = app.cmdDeleteMenu(cfg)
+	case "p", "P", keys.AltP:
+		pt := pasteAfter
+		if ch == "P" {
+			pt = pasteBefore
+		} else if ch == keys.AltP {
+			pt = pasteOver
+		}
+		message = app.cmdPaste(pt)
+	case "x":
+		message = app.clearCurrentCell()
+	case "\"":
+		app.toggleQuoteCurrentCell()
+	case "s", "S":
+		message = app.cmdSort(cfg, ch == "s")
+	case "w":
+		if msg, err := app.cmdSave(); err != nil {
+			message = err.Error()
+		} else {
+			message = msg
+		}
+		app.clearCache()
+	case "]":
+		app.widen(cellWidth)
+	case "[":
+		app.narrow(cellWidth)
+	case "=":
+		app.fitWidthCurrent(cellWidth)
+	case "\x1B=":
+		app.fitWidthAll(cellWidth)
+	case "I":
+		message = app.cmdInsertColumn(false, cfg)
+	case "A":
+		message = app.cmdInsertColumn(true, cfg)
+	}
+	return nil, message
 }
 
 func IsRevertVideoWithEnv() bool {

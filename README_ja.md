@@ -136,6 +136,7 @@ Options
 * `-exteditor string` `Shift`+`R` で使用する外部エディター
 * `-o filename` 保存時に表示されるファイル名の初期値を指定する（標準入力から読み取った場合）
 * `-delimiter string` 区切り文字を指定する
+* `-excel` Excelライクなキーバインドを有効にする（文字入力で即座にセルを編集、矢印/Tab/Enterでセル移動）
 * `-version` バージョンを表示して終了する
 
 [IANA名]: https://www.iana.org/assignments/character-sets/character-sets.xhtml
@@ -203,7 +204,21 @@ Options
     * `[` (カーソルのある列の幅を縮める)
     * `=` (カーソルのある列の幅を最も広いセルに合わせる)
     * `Meta`+`=` (すべての列の幅を最も広いセルに合わせる)
+* モード切替
+    * `Meta`+`e` (ViモードとExcelモードを切り替え)
 * 終了: `q` or `Meta`+`q`
+
+### Excelモード (`-excel` または `Meta`+`e`)
+
+Excelモードでは、文字を入力すると即座に現在のセルに書き込みを開始できます:
+
+* カーソル移動: `←`/`↓`/`↑`/`→`, `Tab`, `Shift`+`Tab`, `Enter`, `Home`/`End`, `PgUp`/`PgDn`, `Meta`+`<`/`>`
+* 直接セル入力: 任意の文字を入力するとセルを上書き編集し、`Enter`・`Tab`・`Shift`+`Tab`・方向キーで確定して隣接セルへ移動します（編集中に `F2` でセル内カーソル移動モードと切り替え、`Ctrl`+`G` または `Esc` 2回でキャンセル）
+* 既存セル編集: `F2` または `Meta`+`r`（`Meta`+`R` で外部エディター）
+* クリア／元に戻す: `Delete`, `Backspace`（セルを空にする）, `Ctrl`+`Z` または `Meta`+`u`（セルを元に戻す）
+* クリップボード: `Ctrl`+`C`（セルをコピー）, `Ctrl`+`X`（セルを切り取り）, `Ctrl`+`V` または `Meta`+`p`（上書きペースト）, `Meta`+`y`（ヤンクメニュー）, `Meta`+`d`（削除メニュー）
+* 行・列操作: `Meta`+`o`（下に行を追加）, `Ctrl`+`O`（上に行を挿入）, `Meta`+`i`/`a`（セル挿入）, `Meta`+`I`/`A`（列挿入）
+* 検索・ソート・ファイル: `Ctrl`+`F` または `Meta`+`/`（検索）, `Meta`+`n`/`N`（次/前を検索）, `Meta`+`s`/`S`（ソート）, `Ctrl`+`S` または `Meta`+`w`（保存）, `Ctrl`+`Q` または `Meta`+`q`（終了）
 
 `Meta`は`Alt`+`key`もしくは、`Esc` の後に`key`を押下することを意味します。
 

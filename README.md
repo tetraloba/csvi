@@ -136,6 +136,7 @@ Options
 * `-exteditor string` External editor used with `Shift`+`R`
 * `-o filename` preset output filename in the save prompt (used with standard input)
 * `-delimiter string` Specify the field separator
+* `-excel` Enable Excel-like keybindings (direct cell input and arrow/Tab/Enter navigation)
 * `-version` Print version and exit
 
 [IANA-registered-name]: https://www.iana.org/assignments/character-sets/character-sets.xhtml
@@ -203,7 +204,21 @@ Key-binding
     * `[` (narrow the column at the cursor)
     * `=` (fit the current column to its widest content)
     * `Meta`+`=` (fit all columns to their widest contents)
+* Mode toggle
+    * `Meta`+`e` (toggle between Vi mode and Excel mode)
 * Quit: `q` or `Meta`+`q`
+
+### Excel Mode (`-excel` or `Meta`+`e`)
+
+When Excel mode is enabled, printable characters immediately overwrite and start editing the current cell without entering an explicit insert mode:
+
+* Move Cursor: `←`/`↓`/`↑`/`→`, `Tab`, `Shift`+`Tab`, `Enter`, `Home`/`End`, `PgUp`/`PgDn`, `Meta`+`<`/`>`
+* Direct Cell Input: type any character to replace the cell; press `Enter`, `Tab`, `Shift`+`Tab`, or arrow keys to commit and move to the adjacent cell (`F2` toggles in-cell cursor editing; `Ctrl`+`G` or `Esc` `Esc` cancels)
+* Edit Existing Cell: `F2` or `Meta`+`r` (`Meta`+`R` for external editor)
+* Clear / Undo: `Delete`, `Backspace` (clear cell), `Ctrl`+`Z` or `Meta`+`u` (undo cell)
+* Clipboard: `Ctrl`+`C` (copy cell), `Ctrl`+`X` (cut cell), `Ctrl`+`V` or `Meta`+`p` (paste over), `Meta`+`y` (yank menu), `Meta`+`d` (delete menu)
+* Rows & Columns: `Meta`+`o` (insert row below), `Ctrl`+`O` (insert row above), `Meta`+`i`/`a` (insert/append cell), `Meta`+`I`/`A` (insert column before/after)
+* Search / Sort / File: `Ctrl`+`F` or `Meta`+`/` (search), `Meta`+`n`/`N` (next/prev search), `Meta`+`s`/`S` (sort), `Ctrl`+`S` or `Meta`+`w` (save), `Ctrl`+`Q` or `Meta`+`q` (quit)
 
 `Meta` means either `Alt`+`key` or `Esc` followed by key.
 

@@ -31,6 +31,7 @@ type Options struct {
 	Version       bool   `flag:"version,print version and exit"`
 	Lf            bool   `flag:"lf,use LF as the default line ending for newly added lines"`
 	CrLf          bool   `flag:"crlf,use CRLF as the default line ending for newly added lines"`
+	Excel         bool   `flag:"excel,Excel-like keybindings (direct cell input and arrow/Tab/Enter navigation)"`
 	flagSet       *flag.FlagSet
 }
 
