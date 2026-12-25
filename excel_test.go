@@ -182,6 +182,7 @@ func TestExcelTabAppendColumnAndPrune(t *testing.T) {
 		keys.End,
 		keys.CtrlI,
 		"メモ", keys.Enter,
+		keys.Home,
 		keys.CtrlI, keys.CtrlI, keys.CtrlI,
 		"コンビニ", keys.Enter,
 	}, "|")
@@ -224,4 +225,53 @@ func TestExcelCtrlArrowMovement(t *testing.T) {
 	}, "|")
 	exp := "a\tX1\tb\tc\n\tX4\t\tX2\nD2\te\tX3\tf\n"
 	testExcelCase(t, src, op, exp, "-t")
+}
+
+func TestExcelBlankRowAndSkipBlankCol(t *testing.T) {
+	// Press Enter twice on the bottom row to insert an intentional blank row.
+	src := "日付\t費目\t金額\n2026-11-28\t食費\t300\n"
+	opBlankRow := strings.Join([]string{
+		keys.Down,
+		keys.Enter, // creates pending blank row 2
+		keys.Enter, // commits blank row 2 and creates pending blank row 3
+		"2026-11-29", keys.CtrlI,
+		"交通費", keys.CtrlI,
+		"240", keys.Enter,
+	}, "|")
+	expBlankRow := "日付\t費目\t金額\n2026-11-28\t食費\t300\n\t\t\n2026-11-29\t交通費\t240\n"
+	testExcelCase(t, src, opBlankRow, expBlankRow, "-t")
+
+	// Existing empty bottom row: Enter should still append a new row below it.
+	srcEmptyBottom := "a\tb\n\t\n"
+	opEmptyBottom := strings.Join([]string{
+		keys.Down,
+		keys.Enter,
+		"c", keys.Enter,
+	}, "|")
+	expEmptyBottom := "a\tb\n\t\nc\t\n"
+	testExcelCase(t, srcEmptyBottom, opEmptyBottom, expEmptyBottom, "-t")
+
+	// Skip a blank notes column (補足) by pressing Tab twice from 金額 to create 合計.
+	srcCols := "日付\t費目\t金額\n2026-11-28\t食費\t300\n"
+	opSkipCol := strings.Join([]string{
+		keys.End,
+		keys.CtrlI, // creates pending 補足 col 3
+		keys.CtrlI, // commits blank 補足 col 3 and creates pending 合計 col 4
+		"合計", keys.Enter,
+		keys.Home,
+		keys.CtrlI, keys.CtrlI, keys.CtrlI, keys.CtrlI,
+		"300", keys.Enter,
+	}, "|")
+	expSkipCol := "日付\t費目\t金額\t\t合計\n2026-11-28\t食費\t300\t\t300\n"
+	testExcelCase(t, srcCols, opSkipCol, expSkipCol, "-t")
+
+	// Existing empty rightmost cell: Tab should still append a new column right of it.
+	srcEmptyRight := "日付\t費目\t金額\t\n"
+	opEmptyRight := strings.Join([]string{
+		keys.End,
+		keys.CtrlI,
+		"合計", keys.Enter,
+	}, "|")
+	expEmptyRight := "日付\t費目\t金額\t\t合計\n"
+	testExcelCase(t, srcEmptyRight, opEmptyRight, expEmptyRight, "-t")
 }

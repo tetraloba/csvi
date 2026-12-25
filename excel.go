@@ -99,7 +99,7 @@ func (app *Application) pruneAutoBlankCell() {
 }
 
 func (app *Application) appendAutoBlankCell() {
-	app.pruneAutoBlankCell()
+	app.commitAutoBlankCell()
 	app.cursorRow.Insert(len(app.cursorRow.Cell), "", app.Mode)
 	app.autoBlankCellRow = app.cursorRow.Row
 	app.autoBlankCellCol = len(app.cursorRow.Cell) - 1
@@ -137,6 +137,7 @@ func (app *Application) pruneAutoBlankRow() {
 }
 
 func (app *Application) appendAutoBlankRow() {
+	app.commitAutoBlankRow()
 	colCount := len(app.cursorRow.Cell)
 	if hc := app.headerColCount(); hc > colCount {
 		colCount = hc
@@ -185,8 +186,7 @@ func (app *Application) moveDownExcel(cfg *Config, allowAppend bool) {
 		app.cursorRow = next
 	} else if allowAppend &&
 		!cfg.ReadOnly &&
-		!(cfg.ProtectHeader && app.cursorRow.lnum+1 < cfg.HeaderLines) &&
-		!isRowEmpty(app.cursorRow.Row) {
+		!(cfg.ProtectHeader && app.cursorRow.lnum+1 < cfg.HeaderLines) {
 		app.appendAutoBlankRow()
 	}
 	if allowAppend && app.tabOriginCol >= 0 {
@@ -214,8 +214,7 @@ func (app *Application) moveRightExcel(cfg *Config, allowAppend bool) {
 	if allowAppend &&
 		!cfg.FixColumn &&
 		!cfg.ReadOnly &&
-		!(cfg.ProtectHeader && app.cursorRow.lnum < cfg.HeaderLines) &&
-		(app.cursorRow.Cell[app.cursorCol].Text() != "" || (app.Len() == 1 && len(app.cursorRow.Cell) == 1)) {
+		!(cfg.ProtectHeader && app.cursorRow.lnum < cfg.HeaderLines) {
 		app.appendAutoBlankCell()
 	}
 }
