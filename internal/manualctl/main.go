@@ -34,6 +34,56 @@ func (c *clipBoard) Write(text string) error {
 	return nil
 }
 
+type ss3Tty struct {
+	ttyadapter.Tty
+}
+
+// GetKey normalizes SS3 escape sequences (e.g. "\x1BOQ" for F2 on xterm-like
+// terminals) into the keys.* constants expected by csvi and go-readline-ny.
+// tty10pe does not treat "\x1BO" as a prefix, so it returns "\x1BO" and "Q"
+// separately; reassembling them here prevents "Q" from leaking into the cell.
+func (t *ss3Tty) GetKey() (string, error) {
+	k, err := t.Tty.GetKey()
+	if err != nil {
+		return k, err
+	}
+	if k == "\x1BO" {
+		next, err := t.Tty.GetKey()
+		if err != nil {
+			return k, err
+		}
+		switch next {
+		case "P":
+			return keys.F1, nil
+		case "Q":
+			return keys.F2, nil
+		case "R":
+			return keys.F3, nil
+		case "S":
+			return keys.F4, nil
+		case "A":
+			return keys.Up, nil
+		case "B":
+			return keys.Down, nil
+		case "C":
+			return keys.Right, nil
+		case "D":
+			return keys.Left, nil
+		case "H":
+			return keys.Home, nil
+		case "F":
+			return keys.End, nil
+		default:
+			return k + next, nil
+		}
+	}
+	switch k {
+	case "\x1BOQ", "\x1B[12~":
+		return keys.F2, nil
+	}
+	return k, nil
+}
+
 type ManualCtl struct {
 	ttyadapter.Tty
 	clipBoard
@@ -41,7 +91,7 @@ type ManualCtl struct {
 
 func New() (*ManualCtl, error) {
 	mc := &ManualCtl{
-		Tty: &fav.Tty{},
+		Tty: &ss3Tty{Tty: &fav.Tty{}},
 	}
 	return mc, mc.Open(nil)
 }

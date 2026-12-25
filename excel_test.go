@@ -275,3 +275,14 @@ func TestExcelBlankRowAndSkipBlankCol(t *testing.T) {
 	expEmptyRight := "日付\t費目\t金額\t\t合計\n"
 	testExcelCase(t, srcEmptyRight, opEmptyRight, expEmptyRight, "-t")
 }
+
+func TestExcelF2Variants(t *testing.T) {
+	src := "alpha\tbeta\tgamma\n"
+	op := strings.Join([]string{
+		keys.F2, "ALPHA", keys.CtrlI,
+		"\x1BOQ", "BETA", keys.CtrlI,
+		"\x1B[12~", "GAMMA", keys.Enter,
+	}, "|")
+	exp := "ALPHA\tBETA\tGAMMA\n"
+	testExcelCase(t, src, op, exp, "-t")
+}

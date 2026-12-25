@@ -476,7 +476,7 @@ func (app *Application) handleExcelKey(ch string, cfg *Config, cellWidth *CellWi
 		app.tabOriginCol = -1
 		app.pruneAutoPending()
 		app.cursorRow = app.Back()
-	case keys.F2, "\x1Br":
+	case keys.F2, "\x1BOQ", "\x1B[12~", "\x1Br":
 		message = app.editCellExcel(app.cursorRow.Cell[app.cursorCol].Text(), false, cfg)
 	case "\x1BR":
 		message = cmdEditCellExtEditor(app)
